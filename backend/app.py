@@ -1,6 +1,7 @@
 import os
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from flask_sqlalchemy import SQLAlchemy
 from modules.upload_module import validate_and_save_image
 from modules.decoder_module import decode_qr_image
 from modules.url_extraction_module import extract_and_normalize_payload
@@ -11,6 +12,25 @@ from modules.risk_assessment_module import assess_risk  # Imported Module 8
 
 app = Flask(__name__)
 CORS(app)
+
+# MySQL Database Configuration
+app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:1234@localhost:3306/qr_defender_db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+db = SQLAlchemy(app)
+
+# Database Model for Scan History
+class ScanHistory(db.Model):
+    __tablename__ = 'scan_history'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    url = db.Column(db.String(500), nullable=False)
+    risk_score = db.Column(db.Float, nullable=False)
+    classification = db.Column(db.String(50), nullable=False)
+    reasons = db.Column(db.Text, nullable=True)
+    timestamp = db.Column(db.DateTime, server_default=db.func.current_timestamp())
+
+with app.app_context():
+    db.create_all()
 
 UPLOAD_FOLDER = './temp_uploads'
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
@@ -57,6 +77,21 @@ def scan_qr_endpoint():
         ml_res = classify_url_with_ml(target_url)
         # Module 8: Risk Assessment and Reporting Module
         risk_assessment_res = assess_risk(reputation_res, domain_analysis_res, ml_res)
+
+        # Save scan results to MySQL Database
+        try:
+            reasons_text = " | ".join(risk_assessment_res.get('reasons', []))
+            new_scan = ScanHistory(
+                url=target_url,
+                risk_score=risk_assessment_res.get('risk_score', 0),
+                classification=risk_assessment_res.get('classification', 'Safe'),
+                reasons=reasons_text
+            )
+            db.session.add(new_scan)
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            print(f"Database write error: {e}")
     else:
         risk_assessment_res = {
             "success": True,

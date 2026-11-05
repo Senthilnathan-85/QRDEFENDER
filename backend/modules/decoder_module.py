@@ -14,6 +14,14 @@ def decode_qr_image(image_path):
         _, decoded_info, _, _ = detector.detectAndDecodeMulti(gray)
 
     if not any(decoded_info):
+        decoded_data, _, _ = detector.detectAndDecode(image)
+        decoded_info = (decoded_data,) if decoded_data else ()
+
+    if not any(decoded_info):
+        decoded_data, _, _ = detector.detectAndDecode(gray)
+        decoded_info = (decoded_data,) if decoded_data else ()
+
+    if not any(decoded_info):
         return {"success": False, "error": "No QR code detected in the image."}
 
     results = []

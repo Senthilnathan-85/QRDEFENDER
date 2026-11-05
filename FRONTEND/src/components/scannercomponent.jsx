@@ -5,10 +5,12 @@ import axios from 'axios';
 export default function ScannerComponent({ onScanComplete }) {
   const [loading, setLoading] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [errorMessage, setErrorMessage] = useState('');
 
   const handleFileChange = (event) => {
     if (event.target.files && event.target.files[0]) {
       setSelectedFile(event.target.files[0]);
+      setErrorMessage('');
     }
   };
 
@@ -20,17 +22,15 @@ export default function ScannerComponent({ onScanComplete }) {
     formData.append('file', selectedFile);
 
     try {
-      const response = await axios.post('http://localhost:5000/api/scan', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
+      const response = await axios.post('http://localhost:5000/api/scan', formData);
 
-      if (response.data.success && response.data.payloads.length > 0) {
-        onScanComplete(response.data.payloads[0]);
+      if (response.data.success && Array.isArray(response.data.decoded) && response.data.decoded.length > 0) {
+        onScanComplete(response.data.decoded[0]);
+      } else {
+        setErrorMessage(response.data.error || 'The server did not return any decoded QR codes.');
       }
     } catch (error) {
-      alert(error.response?.data?.error || 'Failed to process QR code image.');
+      setErrorMessage(error.response?.data?.error || error.message || 'Failed to process QR code image.');
     } finally {
       setLoading(false);
     }
@@ -57,6 +57,12 @@ export default function ScannerComponent({ onScanComplete }) {
           </label>
         </div>
       </div>
+
+      {errorMessage && (
+        <p className="mt-4 text-sm text-red-400" role="alert">
+          {errorMessage}
+        </p>
+      )}
 
       <div className="mt-6 flex gap-4">
         <button
