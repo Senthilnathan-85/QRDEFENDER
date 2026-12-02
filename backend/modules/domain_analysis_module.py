@@ -50,6 +50,21 @@ def analyze_domain_and_patterns(url):
     indicators = []
     if parsed_url.scheme.lower() != "https":
         indicators.append("URL does not use HTTPS encryption")
+    brand_names = ["paypal", "google", "microsoft", "apple", "amazon", "bank", "facebook", "netflix"]
+    registered_domain = f"{extracted.domain}.{extracted.suffix}".lower()
+    impersonated_brands = [
+        brand for brand in brand_names
+        if brand in url.lower() and brand not in registered_domain
+    ]
+    verification_terms = ["account", "confirm", "verify", "payment", "alert", "suspended", "secure", "login"]
+    verification_hits = sum(term in url.lower() for term in verification_terms)
+    if impersonated_brands:
+        indicators.append(
+            f"Possible brand impersonation: {', '.join(impersonated_brands)} "
+            f"is used outside the registered domain {registered_domain}"
+        )
+    if len(impersonated_brands) > 0 and verification_hits >= 2:
+        indicators.append("URL combines trusted-brand and account-verification language")
     if url_length > 75:
         indicators.append("Excessive URL length")
     if has_ip:

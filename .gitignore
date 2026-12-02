@@ -12,6 +12,9 @@ ENV/
 .coverage
 htmlcov/
 
+# Local editor settings
+.vscode/
+
 # Node
 node_modules/
 dist/
