@@ -22,9 +22,6 @@ def analyze_domain_and_patterns(url):
     has_ip = bool(re.match(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$', extracted.domain))
     subdomain_count = len(subdomain.split('.')) if subdomain else 0
     
-    suspicious_chars = ['@', '-', '_', '%', '//']
-    suspicious_char_count = sum(url.count(char) for char in suspicious_chars)
-
     # Suspicious keywords commonly used in phishing
     keywords = ['login', 'verify', 'update', 'banking', 'secure', 'account', 'signin', 'confirm', 'wallet']
     found_keywords = [kw for kw in keywords if kw in url.lower()]
@@ -39,7 +36,10 @@ def analyze_domain_and_patterns(url):
             creation_date = creation_date[0]
         
         if creation_date:
-            age_delta = datetime.datetime.now() - creation_date
+            now = datetime.datetime.now(
+                tz=creation_date.tzinfo
+            ) if getattr(creation_date, "tzinfo", None) else datetime.datetime.now()
+            age_delta = now - creation_date
             domain_age_days = age_delta.days
             if domain_age_days < 30:  # Less than 30 days old is often flagged as high risk
                 is_newly_registered = True
@@ -48,6 +48,8 @@ def analyze_domain_and_patterns(url):
 
     # 3. Compile Risk Indicators
     indicators = []
+    if parsed_url.scheme.lower() != "https":
+        indicators.append("URL does not use HTTPS encryption")
     if url_length > 75:
         indicators.append("Excessive URL length")
     if has_ip:

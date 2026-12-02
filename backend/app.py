@@ -1,21 +1,34 @@
-import os
+﻿import os
+from pathlib import Path
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy.exc import SQLAlchemyError
 from modules.upload_module import validate_and_save_image
 from modules.decoder_module import decode_qr_image
 from modules.url_extraction_module import extract_and_normalize_payload
 from modules.reputation_module import check_url_reputation
 from modules.domain_analysis_module import analyze_domain_and_patterns
 from modules.ml_module import classify_url_with_ml
-from modules.risk_assessment_module import assess_risk  # Imported Module 8
+from modules.risk_assessment_module import assess_risk
 
 app = Flask(__name__)
 CORS(app)
 
-# MySQL Database Configuration
-app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:1234@localhost:3306/qr_defender_db'
+
+# Database configuration is kept here so the URL can be safely overridden
+# after SQLAlchemy is instantiated. DATABASE_URL takes precedence; SQLite is
+# the default local database.
+database_url = os.getenv("DATABASE_URL")
+if database_url and database_url.startswith("mysql://"):
+    database_url = database_url.replace("mysql://", "mysql+pymysql://", 1)
+if not database_url:
+    database_path = Path(__file__).resolve().parent / "scan_history.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
 db = SQLAlchemy(app)
 
 # Database Model for Scan History
@@ -30,10 +43,17 @@ class ScanHistory(db.Model):
     timestamp = db.Column(db.DateTime, server_default=db.func.current_timestamp())
 
 with app.app_context():
-    db.create_all()
+    try:
+        db.create_all()
+    except SQLAlchemyError as error:
+        app.logger.warning("Database initialization failed: %s", error)
 
-UPLOAD_FOLDER = './temp_uploads'
+UPLOAD_FOLDER = str(Path(__file__).resolve().parent / "temp_uploads")
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+
+@app.route('/api/health', methods=['GET'])
+def health_endpoint():
+    return jsonify({"success": True, "status": "ok"}), 200
 
 @app.route('/api/scan', methods=['POST'])
 def scan_qr_endpoint():
@@ -41,25 +61,37 @@ def scan_qr_endpoint():
         return jsonify({"success": False, "error": "No file part in the request."}), 400
 
     file = request.files['file']
+    if not file or not file.filename:
+        return jsonify({"success": False, "error": "No file selected."}), 400
 
     # Module 2: Validation & Upload
-    upload_res = validate_and_save_image(file, app.config['UPLOAD_FOLDER'])
+    try:
+        upload_res = validate_and_save_image(file, app.config['UPLOAD_FOLDER'])
+    except (OSError, IOError):
+        app.logger.exception("Unable to save uploaded QR image")
+        return jsonify({"success": False, "error": "Unable to save uploaded image."}), 500
+
     if not upload_res['success']:
         return jsonify(upload_res), 400
 
     file_path = upload_res['file_path']
 
-    # Module 3: Decoding
-    decode_res = decode_qr_image(file_path)
-
-    if os.path.exists(file_path):
-        os.remove(file_path)
+    try:
+        # Module 3: Decoding
+        decode_res = decode_qr_image(file_path)
+    finally:
+        if os.path.exists(file_path):
+            os.remove(file_path)
 
     if not decode_res['success']:
         return jsonify(decode_res), 400
 
     # Module 4: Extract and Normalize URL
-    raw_payload_data = decode_res['decoded_data'][0]['data']
+    decoded_entries = decode_res.get('decoded_data', [])
+    if not decoded_entries:
+        return jsonify({"success": False, "error": "No decoded QR payload found."}), 400
+
+    raw_payload_data = decoded_entries[0]['data']
     extraction_res = extract_and_normalize_payload(raw_payload_data)
 
     target_url = extraction_res.get('target_url')
@@ -89,9 +121,9 @@ def scan_qr_endpoint():
             )
             db.session.add(new_scan)
             db.session.commit()
-        except Exception as e:
+        except SQLAlchemyError as error:
             db.session.rollback()
-            print(f"Database write error: {e}")
+            app.logger.warning("Database write error: %s", error)
     else:
         risk_assessment_res = {
             "success": True,
@@ -112,4 +144,4 @@ def scan_qr_endpoint():
     }), 200
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(debug=os.getenv("FLASK_DEBUG", "0") == "1", port=5000)

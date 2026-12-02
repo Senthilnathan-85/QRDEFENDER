@@ -25,53 +25,64 @@ export default function ScannerComponent({ onScanComplete }) {
       const response = await axios.post('http://localhost:5000/api/scan', formData);
 
       if (response.data.success && Array.isArray(response.data.decoded) && response.data.decoded.length > 0) {
-        onScanComplete(response.data.decoded[0]);
+        onScanComplete({
+          ...response.data.decoded[0],
+          extraction: response.data.extraction || {},
+          riskAssessment: response.data.risk_assessment || {},
+          scannedAt: new Date().toISOString(),
+        });
       } else {
         setErrorMessage(response.data.error || 'The server did not return any decoded QR codes.');
       }
     } catch (error) {
-      setErrorMessage(error.response?.data?.error || error.message || 'Failed to process QR code image.');
+      const serverError = error.response?.data?.error;
+      setErrorMessage(
+        serverError === 'No QR code detected in the image.'
+          ? 'No QR code found. Upload a clear image that contains a readable QR code.'
+          : serverError || error.message || 'Failed to process QR code image.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="bg-slate-800 border border-slate-700 rounded-xl p-6 shadow flex flex-col justify-between">
+    <div className="scanner-card">
       <div>
-        <h2 className="text-lg font-semibold text-white mb-4">QR Code Input &amp; Scanning</h2>
-        <div className="border-2 border-dashed border-slate-600 rounded-lg p-8 text-center hover:border-blue-500 transition-colors cursor-pointer bg-slate-900/50">
+        <h3 className="card-title">QR code image</h3>
+        <div className="upload-area">
           <input
             type="file"
             id="qr-file"
-            className="hidden"
+            className="visually-hidden"
             accept="image/png, image/jpeg, image/webp"
             onChange={handleFileChange}
           />
-          <label htmlFor="qr-file" className="cursor-pointer flex flex-col items-center">
-            <Upload className="h-10 w-10 text-blue-400 mb-2" />
-            <span className="text-sm font-medium text-slate-200">
-              {selectedFile ? selectedFile.name : 'Click to upload or drag & drop QR image'}
+          <label htmlFor="qr-file" className="upload-label">
+            <span className="upload-icon"><Upload size={23} /></span>
+            <span className="upload-title">
+              {selectedFile ? selectedFile.name : 'Click to upload a clear image containing a QR code'}
             </span>
-            <span className="text-xs text-slate-500 mt-1">PNG, JPG, WEBP up to 5MB</span>
+            <span className="upload-hint">PNG, JPG, WEBP up to 5MB</span>
           </label>
         </div>
       </div>
 
       {errorMessage && (
-        <p className="mt-4 text-sm text-red-400" role="alert">
+        <p className="scan-error" role="alert">
           {errorMessage}
         </p>
       )}
 
-      <div className="mt-6 flex gap-4">
+      <div className="scanner-actions">
         <button
+          type="button"
           onClick={handleUploadAndScan}
           disabled={!selectedFile || loading}
-          className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-medium py-2.5 px-4 rounded-lg transition-colors flex items-center justify-center space-x-2"
+          className="primary-button scan-button"
         >
           {loading && <Loader2 className="h-5 w-5 animate-spin" />}
-          <span>{loading ? 'Decoding QR Code...' : 'Decode QR Code'}</span>
+          <span>{loading ? 'Scanning QR code…' : 'Scan QR code'}</span>
         </button>
       </div>
     </div>
