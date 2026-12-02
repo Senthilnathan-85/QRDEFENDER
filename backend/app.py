@@ -1,12 +1,15 @@
 ﻿import os
 import ipaddress
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy.exc import SQLAlchemyError
+from pymongo import MongoClient, UpdateOne
+from pymongo.errors import PyMongoError
 from modules.upload_module import validate_and_save_image
 from modules.decoder_module import decode_qr_image
 from modules.url_extraction_module import extract_and_normalize_payload
@@ -17,41 +20,118 @@ from modules.risk_assessment_module import assess_risk
 
 app = Flask(__name__)
 CORS(app)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SQLITE_HISTORY_PATH = Path(__file__).resolve().parent / "scan_history.db"
+load_dotenv(PROJECT_ROOT / ".env")
 
-
-# Database configuration is kept here so the URL can be safely overridden
-# after SQLAlchemy is instantiated. DATABASE_URL takes precedence; SQLite is
-# the default local database.
-database_url = os.getenv("DATABASE_URL")
-if database_url and database_url.startswith("mysql://"):
-    database_url = database_url.replace("mysql://", "mysql+pymysql://", 1)
-if not database_url:
-    database_path = Path(__file__).resolve().parent / "scan_history.db"
-    database_url = f"sqlite:///{database_path.as_posix()}"
-app.config['SQLALCHEMY_DATABASE_URI'] = database_url
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
-db = SQLAlchemy(app)
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "qrdefender").strip()
+if not MONGODB_DATABASE:
+    raise ValueError("MONGODB_DATABASE cannot be empty.")
 
-# Database Model for Scan History
-class ScanHistory(db.Model):
-    __tablename__ = 'scan_history'
-    
-    id = db.Column(db.Integer, primary_key=True)
-    url = db.Column(db.String(500), nullable=False)
-    risk_score = db.Column(db.Float, nullable=False)
-    classification = db.Column(db.String(50), nullable=False)
-    reasons = db.Column(db.Text, nullable=True)
-    timestamp = db.Column(db.DateTime, server_default=db.func.current_timestamp())
-
-with app.app_context():
+mongo_client = None
+scan_collection = None
+database_status = "not_configured"
+if MONGODB_URI:
     try:
-        db.create_all()
-    except SQLAlchemyError as error:
-        app.logger.warning("Database initialization failed: %s", error)
+        mongo_client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+        mongo_client.admin.command("ping")
+        scan_collection = mongo_client[MONGODB_DATABASE]["scan_history"]
+        scan_collection.create_index("legacy_sqlite_id", unique=True, sparse=True)
+        database_status = "connected"
+    except (PyMongoError, ValueError):
+        app.logger.exception("MongoDB initialization failed.")
+        if mongo_client is not None:
+            mongo_client.close()
+        mongo_client = None
+        scan_collection = None
+        database_status = "unavailable"
+else:
+    app.logger.warning("MONGODB_URI is not set; MongoDB scan-history persistence is disabled.")
 
 UPLOAD_FOLDER = str(Path(__file__).resolve().parent / "temp_uploads")
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+
+
+def parse_sqlite_timestamp(value):
+    if value is None:
+        return None
+    timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc)
+
+
+def migrate_sqlite_history():
+    if scan_collection is None or not SQLITE_HISTORY_PATH.is_file():
+        return 0
+
+    with sqlite3.connect(
+        f"file:{SQLITE_HISTORY_PATH.as_posix()}?mode=ro",
+        uri=True
+    ) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute(
+            "SELECT id, url, risk_score, classification, reasons, timestamp "
+            "FROM scan_history ORDER BY id"
+        ).fetchall()
+
+    operations = []
+    for row in rows:
+        record = {
+            "legacy_sqlite_id": row["id"],
+            "url": row["url"],
+            "risk_score": float(row["risk_score"]),
+            "classification": row["classification"],
+            "reasons": row["reasons"] or "",
+            "timestamp": parse_sqlite_timestamp(row["timestamp"]),
+        }
+        operations.append(UpdateOne(
+            {"legacy_sqlite_id": row["id"]},
+            {"$setOnInsert": record},
+            upsert=True
+        ))
+
+    if operations:
+        result = scan_collection.bulk_write(operations, ordered=False)
+        return result.upserted_count
+    return 0
+
+
+def persist_scan_history(url, risk_assessment, context):
+    global database_status
+
+    if scan_collection is None:
+        app.logger.error(
+            "MongoDB did not save %s scan history; configure MONGODB_URI in the root .env file.",
+            context
+        )
+        return False
+
+    try:
+        scan_collection.insert_one({
+            "url": url,
+            "risk_score": float(risk_assessment.get("risk_score", 0)),
+            "classification": risk_assessment.get("classification", "Safe"),
+            "reasons": " | ".join(risk_assessment.get("reasons", [])),
+            "timestamp": datetime.now(timezone.utc),
+        })
+    except PyMongoError:
+        database_status = "unavailable"
+        app.logger.exception("MongoDB write failed for %s scan history.", context)
+        return False
+
+    database_status = "connected"
+    return True
+
+
+if scan_collection is not None:
+    try:
+        migrated_count = migrate_sqlite_history()
+        app.logger.info("Imported %s legacy SQLite scan records into MongoDB.", migrated_count)
+    except (PyMongoError, sqlite3.Error, ValueError):
+        app.logger.exception("SQLite history migration failed; it will retry on the next startup.")
 
 
 def assess_decoded_payload(raw_payload_data):
@@ -67,18 +147,7 @@ def assess_decoded_payload(raw_payload_data):
         ml_res = classify_url_with_ml(target_url)
         risk_assessment_res = assess_risk(reputation_res, domain_analysis_res, ml_res)
 
-        try:
-            reasons_text = " | ".join(risk_assessment_res.get('reasons', []))
-            db.session.add(ScanHistory(
-                url=target_url,
-                risk_score=risk_assessment_res.get('risk_score', 0),
-                classification=risk_assessment_res.get('classification', 'Safe'),
-                reasons=reasons_text
-            ))
-            db.session.commit()
-        except SQLAlchemyError as error:
-            db.session.rollback()
-            app.logger.warning("Database write error: %s", error)
+        persist_scan_history(target_url, risk_assessment_res, "QR")
     else:
         risk_assessment_res = {
             "success": True,
@@ -101,7 +170,11 @@ def assess_decoded_payload(raw_payload_data):
 
 @app.route('/api/health', methods=['GET'])
 def health_endpoint():
-    return jsonify({"success": True, "status": "ok"}), 200
+    return jsonify({
+        "success": True,
+        "status": "ok",
+        "database": database_status
+    }), 200
 
 @app.route('/api/scan', methods=['POST'])
 def scan_qr_endpoint():
@@ -214,18 +287,7 @@ def assess_url_endpoint():
     ml_res = classify_url_with_ml(url)
     risk_assessment_res = assess_risk(reputation_res, domain_analysis_res, ml_res)
 
-    try:
-        reasons_text = " | ".join(risk_assessment_res.get('reasons', []))
-        db.session.add(ScanHistory(
-            url=url,
-            risk_score=risk_assessment_res.get('risk_score', 0),
-            classification=risk_assessment_res.get('classification', 'Safe'),
-            reasons=reasons_text
-        ))
-        db.session.commit()
-    except SQLAlchemyError as error:
-        db.session.rollback()
-        app.logger.warning("Database write error for manual URL assessment: %s", error)
+    persist_scan_history(url, risk_assessment_res, "manual URL")
 
     return jsonify({
         "success": True,

@@ -512,7 +512,7 @@ function App() {
               </div>
             </div>
             <div className="filter-row" aria-label="Filter scan history">
-              {['All', 'Safe', 'Threats'].map((filter) => (
+              {['All', 'Safe', 'Threats', 'Unverified'].map((filter) => (
                 <button
                   className={`filter-button${activeFilter === filter ? ' selected' : ''}`}
                   key={filter}
