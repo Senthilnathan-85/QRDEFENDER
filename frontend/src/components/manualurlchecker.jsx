@@ -16,7 +16,7 @@ export default function ManualUrlChecker({ onCheckComplete }) {
     setLoading(true);
     setErrorMessage('');
     try {
-      const response = await axios.post('http://localhost:5000/api/assess-url', {
+      const response = await axios.post('/api/assess-url', {
         url: submittedUrl,
       });
       if (!response.data.success || !response.data.risk_assessment) {

@@ -3,6 +3,13 @@ from collections.abc import Mapping
 from typing import Any
 
 
+THREAT_INTELLIGENCE_WEIGHT = 0.40
+ML_WEIGHT = 0.35
+HEURISTICS_WEIGHT = 0.25
+INDICATOR_SCORE = 20.0
+DETECTION_SCORE = 20.0
+
+
 def _as_mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
@@ -40,6 +47,14 @@ def _as_count(value: Any) -> int:
     return max(0, count)
 
 
+def _classification_for_score(score: float, confirmed_malicious: bool) -> str:
+    if confirmed_malicious or score >= 71:
+        return "Malicious"
+    if score >= 31:
+        return "Suspicious"
+    return "Safe"
+
+
 def assess_risk(
     reputation_res: Any,
     domain_analysis_res: Any,
@@ -53,52 +68,62 @@ def assess_risk(
     domain_analysis_res = _as_mapping(domain_analysis_res)
     ml_res = _as_mapping(ml_res)
 
-    score = 0.0
     reasons = []
     recommendations = []
 
-    # 1. Evaluate Threat Intelligence (Reputation)
-    is_malicious = _as_bool(reputation_res.get("is_malicious"))
+    confirmed_malicious = _as_bool(
+        reputation_res.get(
+            "confirmed_malicious",
+            reputation_res.get("is_malicious"),
+        )
+    )
     detection_count = _as_count(reputation_res.get("detections_count", 0))
-    if is_malicious:
-        score += 50.0
-        reasons.append("Flagged as malicious by threat intelligence feeds.")
+    threat_intelligence_score = (
+        100.0
+        if confirmed_malicious
+        else min(100.0, detection_count * DETECTION_SCORE)
+    )
+    if confirmed_malicious:
+        reasons.append("Confirmed malicious match in a threat-intelligence feed.")
     elif detection_count > 0:
-        score += min(15.0, detection_count * 3.0)
         reasons.append(
             f"Threat intelligence reported {detection_count} suspicious detection(s)."
         )
 
-    # 2. Evaluate Machine Learning Probability
     ml_prob = _as_percentage(ml_res.get("phishing_probability_score", 0.0))
-    # Contribute up to 30 points based on ML probability
-    score += (ml_prob * 0.30)
     if ml_prob > 50:
         reasons.append(f"High phishing probability score ({ml_prob}%) detected by ML classifier.")
 
-    # 3. Evaluate Domain Heuristics & Pattern Indicators
     raw_domain_indicators = domain_analysis_res.get("indicators", [])
     domain_indicators = (
-        [str(indicator) for indicator in raw_domain_indicators]
+        list(dict.fromkeys(str(indicator) for indicator in raw_domain_indicators))
         if isinstance(raw_domain_indicators, (list, tuple, set))
         else []
     )
-    if domain_indicators:
-        score += min(20.0, len(domain_indicators) * 5.0)
-        reasons.extend(domain_indicators)
+    heuristic_flagged = _as_bool(reputation_res.get("heuristic_flagged"))
+    if heuristic_flagged:
+        domain_indicators.append("URL matched a local phishing-pattern heuristic.")
+    heuristics_score = min(100.0, len(domain_indicators) * INDICATOR_SCORE)
+    reasons.extend(domain_indicators)
 
-    # Cap final risk score between 0 and 100
-    final_risk_score = round(min(100.0, max(0.0, score)), 2)
+    final_risk_score = round(
+        threat_intelligence_score * THREAT_INTELLIGENCE_WEIGHT
+        + ml_prob * ML_WEIGHT
+        + heuristics_score * HEURISTICS_WEIGHT,
+        2,
+    )
 
-    # 4. Classify based on score thresholds
-    if is_malicious or final_risk_score >= 65:
-        classification = "Malicious"
+    classification = _classification_for_score(
+        final_risk_score,
+        confirmed_malicious,
+    )
+    if classification == "Malicious":
         recommendations = [
             "Do not enter any credentials, personal details, or financial info.",
             "Close the browser tab immediately.",
             "Report this QR code if found in a public or professional environment."
         ]
-    elif final_risk_score >= 25:
+    elif classification == "Suspicious":
         classification = "Suspicious"
         recommendations = [
             "Proceed with extreme caution.",
@@ -112,10 +137,79 @@ def assess_risk(
             "Standard web browsing safety practices still apply."
         ]
 
+    contextual_recommendations = []
+    domain_age_days = domain_analysis_res.get("domain_age_days")
+    newly_registered = _as_bool(domain_analysis_res.get("is_newly_registered"))
+    if (
+        isinstance(domain_age_days, (int, float))
+        and not isinstance(domain_age_days, bool)
+        and math.isfinite(domain_age_days)
+        and 0 <= domain_age_days < 30
+    ):
+        newly_registered = True
+        contextual_recommendations.append(
+            f"This domain is only {int(domain_age_days)} days old. Verify it through "
+            "an official source before sharing sensitive information."
+        )
+    elif newly_registered:
+        contextual_recommendations.append(
+            "This domain appears newly registered. Verify it through an official "
+            "source before sharing sensitive information."
+        )
+
+    ssl_status = domain_analysis_res.get("ssl_status")
+    if ssl_status == "Invalid or unverifiable":
+        contextual_recommendations.append(
+            "The HTTPS certificate is invalid or could not be verified. Do not enter "
+            "passwords or payment details on this site."
+        )
+    elif ssl_status == "Not configured":
+        contextual_recommendations.append(
+            "This site does not use HTTPS. Avoid submitting sensitive information."
+        )
+
+    if domain_analysis_res.get("is_suspicious_tld"):
+        tld = domain_analysis_res.get("tld")
+        suffix_text = f".{tld}" if tld else "This"
+        contextual_recommendations.append(
+            f"The {suffix_text} domain suffix has elevated abuse risk. Confirm the "
+            "site through an independent, trusted source."
+        )
+
+    lookalike_matches = set()
+    for key in ("typosquatting_matches", "homograph_matches"):
+        matches = domain_analysis_res.get(key, [])
+        if isinstance(matches, (list, tuple, set)):
+            lookalike_matches.update(str(brand) for brand in matches)
+    if lookalike_matches:
+        brands = ", ".join(sorted(lookalike_matches))
+        contextual_recommendations.append(
+            f"The domain may imitate or visually resemble {brands}. Open the "
+            "organization's known official website directly instead of following this link."
+        )
+
+    if any("punycode" in indicator.lower() for indicator in domain_indicators):
+        contextual_recommendations.append(
+            "This domain uses punycode characters that may resemble another brand. "
+            "Check the hostname carefully before proceeding."
+        )
+
+    recommendations = list(dict.fromkeys(contextual_recommendations + recommendations))
+
     return {
         "success": True,
         "risk_score": final_risk_score,
         "classification": classification,
         "reasons": reasons if reasons else ["No suspicious indicators detected."],
-        "recommendations": recommendations
+        "recommendations": recommendations,
+        "score_breakdown": {
+            "threat_intelligence": round(threat_intelligence_score, 2),
+            "ml_probability": round(ml_prob, 2),
+            "heuristics": round(heuristics_score, 2),
+            "weights": {
+                "threat_intelligence": THREAT_INTELLIGENCE_WEIGHT,
+                "ml_probability": ML_WEIGHT,
+                "heuristics": HEURISTICS_WEIGHT,
+            },
+        },
     }

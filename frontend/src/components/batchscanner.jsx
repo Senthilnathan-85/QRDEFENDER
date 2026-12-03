@@ -43,7 +43,7 @@ export default function BatchScanner({ onScanComplete }) {
       formData.append('file', file);
 
       try {
-        const response = await axios.post('http://localhost:5000/api/scan', formData);
+        const response = await axios.post('/api/scan', formData);
         const scans = Array.isArray(response.data.results)
           ? response.data.results
           : [{
@@ -89,7 +89,7 @@ export default function BatchScanner({ onScanComplete }) {
     for (const url of urls) {
       setProgress(`Checking URL ${completedInputs + 1} of ${totalInputs}: ${url}`);
       try {
-        const response = await axios.post('http://localhost:5000/api/assess-url', { url });
+        const response = await axios.post('/api/assess-url', { url });
         if (!response.data.success || !response.data.risk_assessment) {
           throw new Error(response.data.error || 'No URL assessment was returned.');
         }

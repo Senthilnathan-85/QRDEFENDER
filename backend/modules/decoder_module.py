@@ -10,6 +10,25 @@ def decode_qr_image(image_path):
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     images_to_check = [image, gray]
 
+    min_dimension = min(gray.shape)
+    if min_dimension >= 3:
+        denoised = cv2.medianBlur(gray, 3)
+        images_to_check.append(denoised)
+
+        block_size = min(31, min_dimension)
+        if block_size % 2 == 0:
+            block_size -= 1
+        if block_size >= 3:
+            thresholded = cv2.adaptiveThreshold(
+                denoised,
+                255,
+                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                cv2.THRESH_BINARY,
+                block_size,
+                5
+            )
+            images_to_check.append(thresholded)
+
     if max(image.shape[:2]) <= 500:
         scale = 6
         enlarged = cv2.resize(

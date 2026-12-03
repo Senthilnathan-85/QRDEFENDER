@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -28,6 +28,7 @@ import './app.css';
 
 const STORAGE_KEY = 'qrdefender-scan-history';
 const HISTORY_PAGE_SIZE = 10;
+const DashboardCharts = React.lazy(() => import('./components/dashboardcharts.jsx'));
 
 function readStoredScans() {
   try {
@@ -82,6 +83,49 @@ function App() {
   const [historyPage, setHistoryPage] = useState(1);
 
   useEffect(() => {
+    let cancelled = false;
+    async function loadServerHistory() {
+      try {
+        const response = await fetch('/api/history?limit=100');
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (cancelled || !payload.success || !Array.isArray(payload.records)) return;
+
+        const serverRecords = payload.records.map((record, index) => ({
+          id: `server-${record.timestamp || index}-${record.url || index}`,
+          data: record.url,
+          url: record.url,
+          payloadType: 'URL',
+          riskAssessment: {
+            risk_score: record.risk_score,
+            classification: record.classification,
+            reasons: Array.isArray(record.reasons) ? record.reasons : [],
+            recommendations: [],
+          },
+          scannedAt: record.timestamp,
+          source: 'server',
+        }));
+
+        setScans((current) => {
+          const keys = new Set(
+            current.map((scan) => `${scan.url || scan.data}|${scan.scannedAt || ''}`)
+          );
+          const uniqueServerRecords = serverRecords.filter(
+            (scan) => !keys.has(`${scan.url || scan.data}|${scan.scannedAt || ''}`)
+          );
+          return [...uniqueServerRecords, ...current].slice(0, 100);
+        });
+      } catch {
+        // Browser history remains available when MongoDB is unavailable.
+      }
+    }
+    loadServerHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scans));
       setStorageWarning(false);
@@ -89,10 +133,6 @@ function App() {
       setStorageWarning(true);
     }
   }, [scans]);
-
-  useEffect(() => {
-    setHistoryPage(1);
-  }, [activeFilter, searchQuery]);
 
   const counts = useMemo(() => {
     const safe = scans.filter((scan) => getClassification(scan) === 'Safe').length;
@@ -435,6 +475,12 @@ function App() {
             </article>}
           </section>}
 
+          {(activeSection === 'overview' || activeSection === 'analytics') && (
+            <Suspense fallback={<p className="dashboard-chart-loading" role="status">Loading charts…</p>}>
+              <DashboardCharts scans={scans} counts={counts} />
+            </Suspense>
+          )}
+
           {activeSection === 'url-check' && (
             <section className="url-check-page">
               <div className="analytics-heading">
@@ -483,7 +529,10 @@ function App() {
                     type="search"
                     placeholder="Search URLs or text"
                     value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      setHistoryPage(1);
+                    }}
                   />
                 </label>
                 <div className="export-actions" aria-label="Export scan history">
@@ -516,7 +565,10 @@ function App() {
                 <button
                   className={`filter-button${activeFilter === filter ? ' selected' : ''}`}
                   key={filter}
-                  onClick={() => setActiveFilter(filter)}
+                  onClick={() => {
+                    setActiveFilter(filter);
+                    setHistoryPage(1);
+                  }}
                 >
                   {filter}
                 </button>

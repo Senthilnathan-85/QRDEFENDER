@@ -83,11 +83,12 @@ BACKEND SETUP
    MongoDB is optional. If MONGODB_URI is omitted, the API will still run
    and browser history will still work, but server-side history is disabled.
 
-5. From the project root, start the backend:
+5. From the project root, start the Flask backend:
 
    python backend\app.py
 
-   The Flask server runs at http://localhost:5000.
+   The API runs at http://localhost:5000. MongoDB uses PyMongo; if MongoDB
+   is unavailable, scan history is stored in the backend SQLite database.
 
 
 FRONTEND SETUP
@@ -120,6 +121,10 @@ QR IMAGE SCAN
 3. Click "Scan QR code".
 4. Review the detected payload, URL details, and risk classification.
 
+The backend tries the original and grayscale image, then also applies median
+denoising and adaptive thresholding to improve decoding of noisy or unevenly
+lit images. Small images are additionally enlarged before decoding.
+
 MANUAL URL CHECK
 ----------------
 
@@ -132,7 +137,8 @@ HISTORY
 
 The React interface keeps up to 100 recent scans in browser local storage.
 History can be filtered, searched, opened, exported to CSV, or printed as PDF.
-Server-side MongoDB history is also used when configured.
+Server-side history records QR image names and the original decoded payload.
+MongoDB is used when configured; otherwise records are stored in SQLite.
 
 
 BACKEND API
@@ -180,30 +186,50 @@ Returns:
 RISK ASSESSMENT
 ===============
 
-The final score is capped between 0 and 100:
+The final score uses normalized threat-intelligence, ML, and heuristic
+subscores, each from 0 to 100:
 
-- Threat-intelligence malicious result: +50 points
-- Threat-intelligence detection count: up to +15 points
-- ML phishing probability: up to +30 points
-- Domain/pattern indicators: up to +20 points
+- Threat intelligence: 40% weight; 20 points per non-confirmed detection,
+  capped at 100. A confirmed feed match immediately classifies the URL as
+  Malicious regardless of the weighted score.
+- ML phishing probability: 35% weight.
+- Heuristics: 25% weight; 20 points per distinct indicator, capped at 100.
+
+The weighted score is
+`0.40 * threat_intelligence + 0.35 * ml_probability + 0.25 * heuristics`.
 
 Classification thresholds:
 
-- Malicious: immediately flagged malicious, or risk score 65 or higher
-- Suspicious: risk score 25 through 64
-- Safe: risk score below 25
+- Malicious: confirmed feed match or score 71 through 100
+- Suspicious: score 31 through 70
+- Safe: score 0 through 30
 
 
 IMPLEMENTATION NOTES
 ====================
 
-- Reputation analysis currently uses an in-memory cache and heuristic
-  pattern matching. VirusTotal and Google Safe Browsing are integration
-  points for live threat-feed APIs, not currently live API integrations.
-- The ML module loads backend/models/phishing_rf_model.pkl when available.
-  If the model file is absent or loading fails, it uses a built-in heuristic
-  fallback rather than a trained model.
-- Domain analysis uses python-whois and tldextract.
+- Reputation analysis checks the public OpenPhish and verified PhishTank
+  feeds without API keys, and also applies local URL heuristics. OpenPhish
+  is cached for six hours and PhishTank for 24 hours. VirusTotal and Google
+  Safe Browsing remain optional and require their respective API keys.
+- The ML model is trained from verified online phishing URLs in PhishTank and
+  benign-domain candidates in the Tranco ranking. Rebuild it from the project
+  root with `python backend\train_model.py`; this downloads the current public
+  datasets and requires internet access. Tranco-ranked domains are treated as
+  benign training examples, which is an approximation, not a guarantee.
+- The generated model stores its dataset sources, sample counts, training
+  timestamp, feature count, and random holdout balanced accuracy. That metric
+  is not independent external validation. The model file is
+  `backend/models/phishing_rf_model.pkl`.
+- Domain analysis uses WHOIS/public-suffix data, a curated higher-abuse TLD
+  list, Unicode UTS #39 confusable mappings, and edit-distance checks against
+  known brands. These are risk indicators, not proof that a site is malicious;
+  legitimate domains can use flagged TLDs or internationalized names.
+- Reputation, domain, and ML URL checks run concurrently. Recommendations
+  include finding-specific guidance for newly registered domains, certificate
+  problems, lookalike domains, and punycode labels.
+- The overview and analytics pages include Recharts classification distribution,
+  recent risk scores, and an average-risk gauge.
 - The legacy SQLite database is migrated to MongoDB when MONGODB_URI is
   configured and a valid MongoDB connection is available.
 - Risk scores are heuristic security indicators, not guarantees. URLs should

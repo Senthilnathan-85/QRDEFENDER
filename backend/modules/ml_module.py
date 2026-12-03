@@ -2,6 +2,7 @@ import numpy as np
 from urllib.parse import urlparse
 import joblib
 import os
+from pathlib import Path
 
 def extract_lexical_features(url):
     """
@@ -43,7 +44,7 @@ def classify_url_with_ml(url):
     """
     features = extract_lexical_features(url)
     
-    model_path = "backend/models/phishing_rf_model.pkl"
+    model_path = Path(__file__).resolve().parent.parent / "models" / "phishing_rf_model.pkl"
     
     # If a pre-trained model exists, load it. Otherwise, use a robust heuristic fallback model simulation.
     try:
