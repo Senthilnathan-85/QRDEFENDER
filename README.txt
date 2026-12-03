@@ -31,7 +31,7 @@ backend/
   app.py                         Flask API and application startup
   modules/
     upload_module.py             Image validation and upload handling
-    decoder_module.py            OpenCV QR-code decoding
+    decoder_module.py            OpenCV QR-code decoding with optional PyZBar fallback
     url_extraction_module.py     Payload extraction and URL normalization
     reputation_module.py         Reputation cache and threat heuristics
     domain_analysis_module.py    WHOIS and URL/domain pattern analysis
@@ -56,6 +56,15 @@ SYSTEM REQUIREMENTS
 - Node.js and npm
 - MongoDB Atlas or another MongoDB deployment (optional)
 - Internet access for WHOIS/domain lookups and shortened URL resolution
+
+PyZBar is an optional secondary QR decoder. On Windows, its Python package
+requires the native ZBar library to be installed and discoverable by Python.
+If ZBar is unavailable, OpenCV decoding continues to work and the PyZBar
+fallback is skipped. The decoder registers the PyZBar package directory and
+`pyzbar.libs` with Windows DLL search; if the DLLs are installed elsewhere,
+set `PYZBAR_DLL_DIR` to their directory before starting the backend. Ensure
+that both the ZBar DLL and its matching `libiconv.dll` dependency are present
+in that directory (or in the PyZBar package directory).
 
 
 BACKEND SETUP

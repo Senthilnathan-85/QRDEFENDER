@@ -10,6 +10,7 @@ from confusable_homoglyphs import confusables
 import tldextract
 import whois
 
+from modules.domain_constants import SUSPICIOUS_TLDS
 
 KNOWN_BRANDS = (
     "paypal",
@@ -28,37 +29,6 @@ KNOWN_BRANDS = (
     "mastercard",
     "bankofamerica",
 )
-SUSPICIOUS_TLDS = frozenset({
-    "buzz",
-    "cam",
-    "cf",
-    "click",
-    "country",
-    "fit",
-    "ga",
-    "gq",
-    "icu",
-    "kim",
-    "link",
-    "live",
-    "loan",
-    "men",
-    "ml",
-    "mov",
-    "online",
-    "party",
-    "rest",
-    "sbs",
-    "science",
-    "shop",
-    "site",
-    "stream",
-    "tk",
-    "top",
-    "work",
-    "xyz",
-    "zip",
-})
 
 
 def _normalize_label(label):

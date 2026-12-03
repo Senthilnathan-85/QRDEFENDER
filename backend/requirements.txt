@@ -5,6 +5,7 @@ pymongo[srv]
 dnspython
 numpy
 opencv-python-headless
+pyzbar
 Pillow
 python-whois
 requests

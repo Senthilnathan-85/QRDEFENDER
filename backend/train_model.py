@@ -13,7 +13,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import balanced_accuracy_score
 from sklearn.model_selection import train_test_split
 
-from modules.ml_module import extract_lexical_features
+from modules.ml_module import FEATURE_COUNT, FEATURE_NAMES, extract_lexical_features
 
 
 PHISHTANK_URL = "https://data.phishtank.com/data/online-valid.csv"
@@ -124,6 +124,10 @@ def build_training_set(phishing_urls, benign_urls):
         dtype=np.int8,
     )
     features = np.vstack([extract_lexical_features(url)[0] for url in urls])
+    if features.shape[1] != FEATURE_COUNT:
+        raise RuntimeError(
+            f"Feature extraction returned {features.shape[1]} values; expected {FEATURE_COUNT}."
+        )
     return features, labels
 
 
@@ -159,6 +163,8 @@ def train_model():
         },
         "balanced_accuracy": float(balanced_accuracy),
         "feature_count": int(features.shape[1]),
+        "feature_names": list(FEATURE_NAMES),
+        "feature_schema_version": 2,
     }
 
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)

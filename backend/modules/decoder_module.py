@@ -1,4 +1,34 @@
 import cv2
+import os
+from pathlib import Path
+
+
+_PYZBAR_DLL_DIRECTORY_HANDLES = []
+
+
+def _load_pyzbar_decoder():
+    """Load PyZBar after registering its Windows DLL search directories."""
+    import pyzbar
+
+    if os.name == "nt" and hasattr(os, "add_dll_directory"):
+        package_dir = Path(pyzbar.__file__).resolve().parent
+        configured_dir = os.getenv("PYZBAR_DLL_DIR", "").strip()
+        dll_directories = [
+            Path(configured_dir) if configured_dir else None,
+            package_dir,
+            package_dir / "pyzbar.libs",
+        ]
+        for dll_directory in dll_directories:
+            if dll_directory and dll_directory.is_dir():
+                try:
+                    _PYZBAR_DLL_DIRECTORY_HANDLES.append(
+                        os.add_dll_directory(str(dll_directory))
+                    )
+                except OSError:
+                    pass
+
+    from pyzbar.pyzbar import decode
+    return decode
 
 def decode_qr_image(image_path):
     # Read image using OpenCV
@@ -67,6 +97,28 @@ def decode_qr_image(image_path):
             if qr_data and qr_data not in seen_payloads:
                 seen_payloads.add(qr_data)
                 results.append({"data": qr_data, "type": "QRCODE"})
+
+    # PyZBar is an optional fallback. On Windows, its Python package also
+    # needs the native ZBar library; if that library is missing, keep the
+    # OpenCV result (or the normal no-code response) without failing the scan.
+    if not results:
+        try:
+            from PIL import Image
+            pyzbar_decode = _load_pyzbar_decoder()
+
+            with Image.open(image_path) as pil_image:
+                pyzbar_results = pyzbar_decode(pil_image)
+            for item in pyzbar_results:
+                qr_data = item.data.decode("utf-8", errors="replace")
+                if qr_data and qr_data not in seen_payloads:
+                    seen_payloads.add(qr_data)
+                    results.append({"data": qr_data, "type": "QRCODE"})
+        except (ImportError, OSError):
+            # pyzbar can be installed while its native ZBar DLL is unavailable.
+            pass
+        except Exception:
+            # A malformed image or decoder error should not break the API.
+            pass
 
     if not results:
         return {"success": False, "error": "No QR code detected in the image."}
